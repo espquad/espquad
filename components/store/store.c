@@ -14,6 +14,10 @@ esp_err_t initState() {
         ESP_LOGE(TAG, "Error creating mutex");
         return ESP_FAIL;
     }
+
+    app_state.config.mixer_max = 1;
+    app_state.config.com_eps = 0.0001;
+
     return ESP_OK;
 }
 
@@ -33,7 +37,7 @@ esp_err_t releaseConfigLock() {
     return ESP_OK;
 }
 
-state const * getState() {
+state * getState() {
     return &app_state;
 }
 

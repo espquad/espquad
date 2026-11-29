@@ -35,6 +35,7 @@ typedef struct {
 typedef struct {
     int16_t flight_mode;
     float mixer_max;                        // maximum of the produced duty cycle [0, 1]
+    float com_eps;                          // epsilon for command floating point comparison
     float thr_com;                          // throttle command [0, 1]
     axis_config axis [3];
 } config_state;
@@ -57,7 +58,7 @@ esp_err_t releaseConfigLock();
 
 esp_err_t initState();
 
-state const * getState();
+state * getState();
 
 esp_err_t setConfigState(config_state * newConfigState);
 
