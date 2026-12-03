@@ -61,7 +61,7 @@ PID-controller per axis (inner ring, rate)
         Compute e
         Compute P term
         Skip I term if (sat > 0 && e > 0) || (sat < 0 && e < 0) || mode == idle
-        Compute I term by
+        Compute D term by
             Derivative (using dot_prev and dt)
             LPF (using roll_dot_d and alpha)
         

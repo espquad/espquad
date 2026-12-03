@@ -1,21 +1,10 @@
 dependencies:
-  espressif/esp-dsp:
-    component_hash: ed9ac175b14e0414399a2b33c525579414b5bad19a2a67b12ea212def96f9a98
-    dependencies:
-    - name: idf
-      require: private
-      version: '>=4.2'
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 1.8.2
   idf:
     source:
       type: idf
     version: 5.5.4
 direct_dependencies:
-- espressif/esp-dsp
 - idf
-manifest_hash: acb56510805324f107f7c8d502171e5907ed4196d13483775510e84ad86c1969
+manifest_hash: e44bf68eca6b7b264ddae08cd014cd3294c0473230381b6d6f88ed18ec879038
 target: esp32
 version: 2.0.0
