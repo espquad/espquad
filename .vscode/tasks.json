@@ -1,0 +1,27 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "preRun",
+      "type": "shell",
+      "command": "E:/DEV/libs/Espressif/tools/openocd-esp32/v0.12.0-esp32-20251215/openocd-esp32/bin/openocd.exe -s E:/DEV/libs/Espressif/tools/openocd-esp32/v0.12.0-esp32-20251215/openocd-esp32/share/openocd/scripts -f interface/ftdi/esp_ftdi.cfg -f target/esp32.cfg",
+      "isBackground": true,
+      "presentation": { "reveal": "silent", "panel": "dedicated" },
+      "problemMatcher": {
+        "pattern": { "regexp": "^__never_matches__$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Open On-Chip Debugger",
+          "endsPattern": "Listening on port 3333 for gdb connections"
+        }
+      }
+    },
+    {
+      "label": "postRun",
+      "type": "shell",
+      "command": "Stop-Process -Name openocd -ErrorAction SilentlyContinue",
+      "presentation": { "reveal": "never" },
+      "problemMatcher": []
+    }
+  ]
+}
