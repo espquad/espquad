@@ -4,16 +4,57 @@
 
 The `components/sensors` component acquires the physical measurements needed to control the quadcopter and publishes a consistent snapshot. The rest of the firmware can access it without depending on the I2C bus or MPU-6050 implementation details.
 
-The implementation is split into two modules:
+The implementation is split into modules, one per part of the sensing chain:
 
-| File                              | Responsibility                                                                                                                                                 |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sensors.c`                       | MPU-6050 and I2C bus configuration, register/FIFO reads, gyroscope calibration, timing, FreeRTOS tasks, optional battery measurement, and snapshot publication |
-| `sensor_fusion.c`                 | Conversion of raw samples to physical units, mapping to the project axis frame, saturation detection, and complementary-filter roll/pitch estimation           |
-| `include/sensors.h`               | Public API and `sensor_snapshot_t` structure                                                                                                                   |
-| `private_include/sensor_fusion.h` | Internal types and API for passing raw samples from the driver to the sensor-fusion module                                                                     |
+| File                             | Responsibility                                                                                                                                  | Log tag            |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `sensors.c`                      | Public entry points (`sensors_init()`, `sensors_get_snapshot()`), initialization sequence, cleanup after a failed initialization                | `sensors`          |
+| `mpu6050.c`                      | MPU-6050 driver: GPIO validation, I2C bus, device registration, register map, configuration, burst reads, FIFO management, FIFO overflow counter | `mpu6050`          |
+| `gyro_calibration.c`             | Start-up gyroscope bias calibration (`gyro_calibration_run()`)                                                                                  | `gyro_calibration` |
+| `sensor_acquisition.c`           | `sensor_task()`, the 4 ms `esp_timer`, FIFO draining, timestamping, acquisition error handling                                                  | `sensor_acq`       |
+| `sensor_battery.c`               | Optional battery measurement: ADC setup, divider conversion, `battery_task()`; compiles to nothing when disabled                                | `sensor_battery`   |
+| `sensor_snapshot.c`              | Mutex-protected shared snapshot and its publishers (IMU sample, IMU error, battery reading)                                                     | -                  |
+| `sensor_fusion.c`                | Raw-to-physical-unit conversion, mapping to the project axis frame, saturation detection, complementary-filter roll/pitch                       | -                  |
+| `include/sensors.h`              | Public API and `sensor_snapshot_t` structure                                                                                                    | -                  |
+| `private_include/mpu6050_defs.h` | Hardware-independent MPU-6050 constants (sensitivities, sample period) and `mpu6050_raw_sample_t`                                               | -                  |
+| `private_include/*.h`            | Internal API of each module above                                                                                                               | -                  |
 
 The flight controller must not read MPU-6050 registers directly. It should use `sensors_get_snapshot()` and check the validity flags before using the data.
+
+### 1.1 Module structure and dependencies
+
+Only `include/sensors.h` is public. Everything in `private_include/` is internal to the component.
+
+Which module uses which (project modules only):
+
+| Module                 | Depends on                                                  |
+| ---------------------- | ----------------------------------------------------------- |
+| `sensors.c`            | `mpu6050`, `sensor_snapshot`, `sensor_battery`, `gyro_calibration`, `sensor_acquisition` |
+| `sensor_acquisition.c` | `mpu6050`, `sensor_fusion`, `sensor_snapshot`               |
+| `gyro_calibration.c`   | `mpu6050`                                                   |
+| `sensor_battery.c`     | `sensor_snapshot`                                           |
+| `mpu6050.c`            | -                                                           |
+| `sensor_snapshot.c`    | -                                                           |
+| `sensor_fusion.c`      | -                                                           |
+
+Dependency rules:
+
+- `mpu6050.c` is the only file that touches the I2C bus and MPU-6050 registers.
+- `sensor_fusion.c` includes only `mpu6050_defs.h` and the public header, so it does not depend on ESP-IDF drivers or on the bus.
+- `sensor_acquisition.c` and `sensor_battery.c` write to the shared snapshot only through `sensor_snapshot_publish_*()`; the mutex never leaves `sensor_snapshot.c`.
+- `sensors.c` is the only file that knows the initialization order; the other modules do not call each other's `init`.
+
+State ownership:
+
+| State                                                              | Owner                    |
+| ------------------------------------------------------------------ | ------------------------ |
+| I2C bus and MPU-6050 device handles, FIFO overflow counter         | `mpu6050.c`              |
+| Sample timer, sensor task, gyro bias copy, delayed-period counter  | `sensor_acquisition.c`   |
+| ADC unit, calibration handle, battery task                         | `sensor_battery.c`       |
+| Snapshot and its mutex                                             | `sensor_snapshot.c`      |
+| Filter state (roll/pitch)                                          | local to `sensor_task()` |
+
+Lifecycle convention: every module that allocates resources provides a `deinit`/`stop` function that is **idempotent and best-effort**. It can be called after a partial initialization, logs a warning if a release call fails, and always resets the module's handles. Modules never track "in use" state for other modules.
 
 ## 2. Sensor and measured quantities
 
@@ -44,7 +85,7 @@ The convention is defined in `docs/axis-convention.md` and `docs/structure.txt`.
 
 ## 4. Hardware and I2C configuration
 
-The bus is created in `sensors_init()` using the ESP-IDF I2C master API.
+The bus is created by `mpu6050_init()` (called from `sensors_init()`) using the ESP-IDF I2C master API.
 
 Default configuration from `Kconfig`:
 
@@ -64,11 +105,11 @@ The configurable address is `0x68` or `0x69`, depending on the AD0 pin level. Th
 - SDA and SCL require external pull-ups to 3.3 V.
 - Check that any pull-ups already present on the breakout board do not pull the bus up to 5 V.
 - The ESP32 and IMU must share a common ground.
-- The selected GPIOs must be compatible with the ESP32 model in use. The driver rejects unusable pins, flash pins, and strapping pins through the `is_safe_i2c_gpio()` check.
+- The selected GPIOs must be compatible with the ESP32 model in use. The driver rejects unusable pins, flash pins, and strapping pins through the `is_safe_i2c_gpio()` (`mpu6050.c`) check.
 
 ## 5. MPU-6050 configuration
 
-The `mpu6050_configure()` function checks `WHO_AM_I` first, then writes these registers:
+As the last step of `mpu6050_init()`, the driver checks `WHO_AM_I` first, then writes these registers:
 
 | Register                |  Value | Effect                                   |
 | ----------------------- | -----: | ---------------------------------------- |
@@ -98,7 +139,7 @@ With the full-scale ranges configured by the driver:
 - accelerometer ±8 g: `4096 LSB/g`;
 - gyroscope ±1000 °/s: `32.8 LSB/(°/s)`.
 
-These factors are part of the configuration: if the register full-scale ranges change, the constants in `sensor_fusion.c` and the calibration must also be updated.
+These factors are part of the configuration: if the register full-scale ranges change, the sensitivity constants in `private_include/mpu6050_defs.h` (shared by `sensor_fusion.c` and the calibration) must also be updated.
 
 ## 6. Raw sample acquisition
 
@@ -145,16 +186,16 @@ The task extracts all available complete frames. If it detects an overflow, it i
 
 ## 7. Timing and FreeRTOS tasks
 
-`SAMPLE_PERIOD_US` is 4000 µs. A periodic `esp_timer` notifies `sensor_task()` every 4 ms. The timer callback does not perform I2C reads; it only notifies the task using `xTaskNotifyGive()`.
+`MPU6050_SAMPLE_PERIOD_US` (`mpu6050_defs.h`) is 4000 µs. A periodic `esp_timer` (`sensor_acquisition.c`) notifies `sensor_task()` every 4 ms. The timer callback does not perform I2C reads; it only notifies the task using `xTaskNotifyGive()`.
 
-The task:
+The task (`sensor_reading`, pinned to core 1, priority 10) runs these steps:
 
 1. Waits for a notification.
 2. Checks the number of frames in the FIFO.
 3. Reads all available frames.
 4. Assigns an estimated timestamp to each frame.
 5. Calls `sensor_fusion_process()`.
-6. Publishes each processed sample.
+6. Publishes each processed sample with `sensor_snapshot_publish_imu_sample()`, which keeps the battery fields that the battery task updates concurrently.
 
 FreeRTOS notifications can coalesce if the task is delayed. The FIFO retains samples until an overflow occurs; `delayed_timer_periods` counts coalesced periodic notifications.
 
@@ -174,7 +215,7 @@ This is an **estimate based on the nominal period**, not an individual hardware 
 
 ## 8. Gyroscope calibration
 
-Calibration is performed by `calibrate_gyro()` during `sensors_init()`, before FIFO acquisition is enabled.
+Calibration is performed by `gyro_calibration_run()` (`gyro_calibration.c`) during `sensors_init()`, before FIFO acquisition is enabled.
 
 Implemented procedure:
 
@@ -367,7 +408,23 @@ The public interface is defined in `components/sensors/include/sensors.h`.
 esp_err_t err = sensors_init();
 ```
 
-The function validates the GPIOs, creates the mutex and I2C bus, adds the MPU-6050 to the bus, verifies and configures the sensor, initializes battery measurement if enabled, calibrates the gyroscope, enables the FIFO, creates the IMU task and periodic timer, and starts acquisition.
+`sensors_init()` runs these steps in order and stops at the first failure:
+
+1. `mpu6050_init()`: validates the GPIOs, creates the I2C bus, adds the MPU-6050 to the bus, verifies and configures the sensor.
+2. `sensor_snapshot_init()`: creates the snapshot mutex and the initial "no valid data" snapshot.
+3. `sensor_battery_init()`: configures the ADC (no-op if battery measurement is disabled).
+4. `gyro_calibration_run()`: calibrates the gyroscope bias.
+5. `mpu6050_fifo_enable()`: enables the FIFO.
+6. `sensor_battery_start()`: starts the battery task (no-op if disabled).
+7. `sensor_acquisition_start()`: creates the IMU task and the periodic timer; acquisition starts here.
+
+Return values:
+
+- `ESP_OK`: the component is running.
+- `ESP_ERR_INVALID_STATE`: `sensors_init()` was already called successfully. There is no public deinitialization function.
+- Any other error: the failing step's error code (for example `ESP_ERR_INVALID_ARG` for unsafe I2C GPIOs, `ESP_ERR_NOT_FOUND` for a wrong `WHO_AM_I`, `ESP_ERR_INVALID_STATE` for a rejected calibration).
+
+Failure handling: if a step fails, everything allocated so far is released on a best-effort basis. A resource whose release call fails is logged and dropped, not kept, so a failed `sensors_init()` can always be retried. In that rare case the resource that could not be released is leaked.
 
 ### 12.2 Reading the snapshot
 
@@ -376,7 +433,7 @@ sensor_snapshot_t snapshot;
 esp_err_t err = sensors_get_snapshot(&snapshot);
 ```
 
-The function copies the snapshot while holding a mutex. It may return `ESP_ERR_INVALID_ARG`, `ESP_ERR_INVALID_STATE`, or `ESP_ERR_TIMEOUT`; callers must check the return value before reading the structure.
+The function copies the snapshot while holding a mutex. It may return `ESP_ERR_INVALID_ARG` (null pointer), `ESP_ERR_INVALID_STATE` (component not initialized, or initialization failed), or `ESP_ERR_TIMEOUT` (mutex not obtained within 100 ms); callers must check the return value before reading the structure. The function is implemented by `sensor_snapshot_get()`.
 
 Main fields:
 
@@ -426,7 +483,7 @@ When enabled:
 - Accepts GPIO 32–39 on the classic ESP32.
 - Uses 12 dB attenuation and line-fitting calibration.
 - Performs 16 ADC conversions and averages them.
-- Updates the measurement every 100 ms in a separate task.
+- Updates the measurement every 100 ms in a separate task (`battery_reading`, core 1, priority 5), so it cannot delay the IMU task.
 - Reconstructs battery voltage from the resistive divider.
 
 With `Rtop` between battery positive and the ADC pin, and `Rbottom` between the ADC pin and ground:
@@ -434,3 +491,15 @@ With `Rtop` between battery positive and the ADC pin, and `Rbottom` between the 
 $$
 V_{batt}=V_{pin}\frac{R_{top}+R_{bottom}}{R_{bottom}}
 $$
+
+The code lives in `sensor_battery.c`. When the option is disabled, the file compiles to nothing and the `sensor_battery_*()` functions are empty inline stubs in `sensor_battery.h`, so no other file needs `#if`.
+
+Results are published with `sensor_snapshot_publish_battery()` into these snapshot fields, which are meaningful only when `battery_enabled` is true:
+
+| Field                  | Meaning                                         |
+| ---------------------- | ----------------------------------------------- |
+| `battery_enabled`      | Battery measurement is compiled in              |
+| `battery_valid`        | The latest reading succeeded                    |
+| `battery_error`        | Status or error of the latest reading           |
+| `battery_voltage_v`    | Last valid battery voltage                      |
+| `battery_timestamp_us` | Timestamp of the last valid reading             |

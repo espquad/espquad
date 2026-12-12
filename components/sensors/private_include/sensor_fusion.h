@@ -3,15 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "mpu6050_defs.h"
 #include "sensors.h"
-
-/* Raw sample read from an I2C burst or the MPU-6050 FIFO. */
-typedef struct
-{
-    int16_t accel[3];
-    int16_t temperature;
-    int16_t gyro[3];
-} mpu6050_raw_sample_t;
 
 /* Persistent complementary-filter state, owned by the sensor task. */
 typedef struct

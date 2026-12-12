@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MPU6050_GYRO_SENSITIVITY_LSB_PER_DPS 32.8f
-#define MPU6050_ACCEL_SENSITIVITY_LSB_PER_G 4096.0f
 #define STANDARD_GRAVITY_M_S2 9.80665f
 #define ACCEL_FILTER_MIN_G 0.85f
 #define ACCEL_FILTER_MAX_G 1.15f
