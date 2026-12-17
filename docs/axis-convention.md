@@ -69,11 +69,14 @@ the filter invalidates/reinitializes its attitude estimate in that region.
 
 ## 5. Integration with the control architecture
 
-The sensor component is split into two responsibilities:
+The sensor component is split by responsibility (see `docs/sensing.md`,
+section 1, for the file table and module dependencies):
 
-- `components/sensors/sensors.c` owns MPU-6050 configuration, I2C/FIFO
-  acquisition, gyro-bias calibration, timing, battery sampling and snapshot
-  publication.
+- `components/sensors/mpu6050.c` owns the I2C bus and MPU-6050 configuration
+  and FIFO access; `gyro_calibration.c` owns gyro-bias calibration;
+  `sensor_acquisition.c` owns timing and the acquisition task;
+  `sensor_battery.c` owns battery sampling; `sensor_snapshot.c` owns snapshot
+  publication. `sensors.c` only wires them together.
 - `components/sensors/sensor_fusion.c` owns raw-to-physical-unit conversion,
   project-axis mapping, saturation detection and complementary roll/pitch
   estimation. Its private interface is `private_include/sensor_fusion.h`.
